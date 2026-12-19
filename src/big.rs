@@ -1,17 +1,14 @@
 //! Uncompressed BIG4 archives in the layout the Red Alert 3 SDK's MakeBig.exe writes.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf, absolute};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Buffers in flight between the reader and the writer.
-const BUFFERS: usize = 4;
-/// Unbuffered writes must be sector-aligned; 4 KiB covers 512-byte and 4 KiB sectors.
-const ALIGN: usize = 4096;
-const CHUNK: usize = 8 * 1024 * 1024;
+const BUFFER_SIZE: usize = 1024 * 1024;
+const READ_AHEAD: usize = 8;
 const INDEX_TRAILER: &[u8] = b"L219\0\0\0\0";
 
 struct Entry {
@@ -150,16 +147,10 @@ fn publish(entries: &[Entry], output: &Path) -> io::Result<()> {
     let mut temporary = output.file_name().unwrap().to_os_string();
     temporary.push(format!(".{}.{nonce}.tmp", std::process::id()));
     let temporary = output.with_file_name(temporary);
-    let mut options = OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // shortcut: assumes sectors of at most 4 KiB, add a buffered fallback if a disk rejects it.
-        const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
-        options.custom_flags(FILE_FLAG_NO_BUFFERING);
-    }
-    let file = options.open(&temporary)?;
+    let file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&temporary)?;
     let result = write_big(file, entries, &index).and_then(|()| fs::rename(&temporary, output));
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
@@ -186,109 +177,59 @@ fn encode_index(entries: &[Entry], size: u32, count: u32, index_end: u32) -> Vec
     index
 }
 
-fn write_big(mut file: File, entries: &[Entry], index: &[u8]) -> io::Result<()> {
-    let size = u64::from(u32::from_le_bytes(index[4..8].try_into().unwrap()));
-    // A reader thread packs the archive into recycled aligned buffers while this thread writes them.
-    let (full_sender, full) = mpsc::sync_channel(BUFFERS);
+fn write_big(file: File, entries: &[Entry], index: &[u8]) -> io::Result<()> {
+    let mut output = BufWriter::with_capacity(BUFFER_SIZE, file);
+    output.write_all(index)?;
+    // A reader thread fills recycled buffers so input reads overlap the writes.
+    let (full_sender, full) = mpsc::sync_channel(READ_AHEAD);
     let (free_sender, free) = mpsc::channel();
-    for _ in 0..BUFFERS {
-        free_sender.send(AlignedBuffer::new()?).unwrap();
+    for _ in 0..=READ_AHEAD {
+        free_sender.send(vec![0; BUFFER_SIZE]).unwrap();
     }
     thread::scope(|scope| {
         scope.spawn(move || {
-            let fill = || -> io::Result<()> {
-                // Both channels close when the writer stops early.
-                let Ok(mut buffer) = free.recv() else {
-                    return Ok(());
-                };
-                let mut length = index.len();
-                buffer.bytes()[..length].copy_from_slice(index);
+            let read = || -> io::Result<()> {
                 for entry in entries {
-                    let mut input = open_input(&entry.path)?;
+                    let mut input = File::open(&entry.path)?;
                     let mut remaining = entry.size as usize;
                     while remaining > 0 {
-                        let end = CHUNK.min(length + remaining);
-                        let read = input.read(&mut buffer.bytes()[length..end])?;
-                        if read == 0 {
-                            return Err(changed(entry));
+                        // Both receivers close when the writer stops early.
+                        let Ok(mut buffer) = free.recv() else {
+                            return Ok(());
+                        };
+                        let chunk = remaining.min(BUFFER_SIZE);
+                        input.read_exact(&mut buffer[..chunk])?;
+                        if full_sender.send(Ok((buffer, chunk))).is_err() {
+                            return Ok(());
                         }
-                        (length, remaining) = (length + read, remaining - read);
-                        if length == CHUNK {
-                            if full_sender.send(Ok((buffer, length))).is_err() {
-                                return Ok(());
-                            }
-                            let Ok(next) = free.recv() else {
-                                return Ok(());
-                            };
-                            (buffer, length) = (next, 0);
-                        }
+                        remaining -= chunk;
                     }
                     let metadata = input.metadata()?;
                     if metadata.len() != u64::from(entry.size)
                         || metadata.modified()? != entry.modified
                     {
-                        return Err(changed(entry));
+                        return Err(invalid(format!(
+                            "BIG input changed while packing {}",
+                            entry.path.display()
+                        )));
                     }
                 }
-                let _ = full_sender.send(Ok((buffer, length)));
                 Ok(())
             };
-            if let Err(error) = fill() {
+            if let Err(error) = read() {
                 let _ = full_sender.send(Err(error));
             }
         });
         // Owned here, so returning early releases a reader blocked on either channel.
         let free_sender = free_sender;
         for message in full {
-            let (mut buffer, length) = message?;
-            // Unbuffered writes need whole sectors; the padding is cut off below.
-            let padded = length.next_multiple_of(ALIGN);
-            buffer.bytes()[length..padded].fill(0);
-            file.write_all(&buffer.bytes()[..padded])?;
+            let (buffer, length): (Vec<u8>, usize) = message?;
+            output.write_all(&buffer[..length])?;
             let _ = free_sender.send(buffer);
         }
-        file.set_len(size)
-    })
-}
-
-/// A CHUNK-sized buffer that starts on an ALIGN boundary, as unbuffered writes require.
-struct AlignedBuffer {
-    storage: Vec<u8>,
-    start: usize,
-}
-
-impl AlignedBuffer {
-    fn new() -> io::Result<Self> {
-        let storage = vec![0; CHUNK + ALIGN];
-        let start = storage.as_ptr().align_offset(ALIGN);
-        if start >= ALIGN {
-            return Err(io::Error::other("could not align the write buffer"));
-        }
-        Ok(Self { storage, start })
-    }
-
-    fn bytes(&mut self) -> &mut [u8] {
-        &mut self.storage[self.start..self.start + CHUNK]
-    }
-}
-
-fn open_input(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_SEQUENTIAL_SCAN: u32 = 0x0800_0000;
-        options.custom_flags(FILE_FLAG_SEQUENTIAL_SCAN);
-    }
-    options.open(path)
-}
-
-fn changed(entry: &Entry) -> io::Error {
-    invalid(format!(
-        "BIG input changed while packing {}",
-        entry.path.display()
-    ))
+        Ok::<_, io::Error>(())
+    })?;
+    output.flush()
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
