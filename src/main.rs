@@ -19,7 +19,8 @@ usage: make-big [options] <directory>
   -f, --force                      overwrite an existing archive without asking
   -q, --quiet                      print nothing; an existing archive is kept unless -f is given
   -v, --verbose                    print the archive and directory paths
-  -h, --help                       print this help";
+  -h, --help                       print this help
+  --version                        print the version";
 
 fn main() -> ExitCode {
     let mut directory = None;
@@ -41,6 +42,10 @@ fn main() -> ExitCode {
         };
         match key.to_lowercase().as_str() {
             "h" | "-help" => help = true,
+            "-version" => {
+                println!("make-big {}", env!("CARGO_PKG_VERSION"));
+                return ExitCode::SUCCESS;
+            }
             "q" | "-quiet" => quiet = true,
             "v" | "-verbose" => verbose = true,
             "f" | "-force" => force = true,

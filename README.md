@@ -20,6 +20,7 @@ The command line matches `MakeBig.exe`, so the SDK's build scripts can call eith
 | `-q`, `--quiet` | Print nothing. An existing archive is kept unless `-f` is given. |
 | `-v`, `--verbose` | Print the archive and directory paths. |
 | `-h`, `--help` | Print help. |
+| `--version` | Print `make-big <version>`. |
 
 Option names are case-insensitive. The exit code is 0 on success and 1 on any error.
 

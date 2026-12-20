@@ -123,5 +123,16 @@ fn matches_ea_makebig_command_line_and_archives() {
     assert_eq!(make_big(&["-f", &path("missing"), "-o:x.big"]), 1);
     assert_eq!(make_big(&["-f", input]), 1);
 
+    // Rust Mod Studio's updater reads the installed version from this line.
+    let version = Command::new(env!("CARGO_BIN_EXE_make-big"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(version.status.success());
+    assert_eq!(
+        String::from_utf8(version.stdout).unwrap().trim(),
+        concat!("make-big ", env!("CARGO_PKG_VERSION"))
+    );
+
     fs::remove_dir_all(root).unwrap();
 }
