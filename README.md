@@ -6,6 +6,7 @@ A fast drop-in replacement for `MakeBig.exe` from the Command & Conquer: Red Ale
 
 ```
 make-big -f "<directory>" -x:*.asset -o:"<archive.big>"
+make-big -f -l:"<list.txt>" -o:"<archive.big>"
 ```
 
 The command line matches `MakeBig.exe`, so the SDK's build scripts can call either tool:
@@ -14,6 +15,7 @@ The command line matches `MakeBig.exe`, so the SDK's build scripts can call eith
 | --- | --- |
 | `-o:<file>`, `--outputfile:<file>` | Archive to write. Required. |
 | `-x:<wildcard>`, `--exclude:<wildcard>` | Skip files whose full path matches the wildcard (`*`, `?`, case-insensitive). Repeatable. |
+| `-l:<file>`, `--list:<file>` | Pack the files a UTF-8 list names instead of a directory, in list order. Each line is `<archive name><TAB><file path>`. Exclusion wildcards still apply to the file paths. Duplicate names are an error. |
 | `-f`, `--force` | Overwrite an existing archive without asking. |
 | `-q`, `--quiet` | Print nothing. An existing archive is kept unless `-f` is given. |
 | `-v`, `--verbose` | Print the archive and directory paths. |

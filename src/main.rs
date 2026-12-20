@@ -10,9 +10,12 @@ use std::process::ExitCode;
 const HELP: &str = "make-big: packs a directory into a BIG archive (MakeBig.exe compatible)
 
 usage: make-big [options] <directory>
+       make-big [options] -l:<list>
   -o:<file>, --outputfile:<file>   archive to write (required)
   -x:<wildcard>, --exclude:<wildcard>
                                    skip files whose full path matches, e.g. -x:*.asset (repeatable)
+  -l:<file>, --list:<file>         pack the files a UTF-8 list names instead of a directory, in list
+                                   order; one `<archive name><TAB><file path>` per line
   -f, --force                      overwrite an existing archive without asking
   -q, --quiet                      print nothing; an existing archive is kept unless -f is given
   -v, --verbose                    print the archive and directory paths
@@ -21,6 +24,7 @@ usage: make-big [options] <directory>
 fn main() -> ExitCode {
     let mut directory = None;
     let mut output = None;
+    let mut list = None;
     let (mut help, mut quiet, mut verbose, mut force) = (false, false, false, false);
     let mut exclude = Vec::new();
     // MakeBig's rules: `-key[:value]`, keys case-insensitive, values trimmed of spaces and
@@ -41,6 +45,7 @@ fn main() -> ExitCode {
             "v" | "-verbose" => verbose = true,
             "f" | "-force" => force = true,
             "x" | "-exclude" => exclude.push(value.to_lowercase()),
+            "l" | "-list" => list = Some(value.to_owned()).filter(|value| !value.is_empty()),
             "o" | "-outputfile" => {
                 output = Some(value.to_owned()).filter(|value| !value.is_empty())
             }
@@ -51,16 +56,26 @@ fn main() -> ExitCode {
         println!("{HELP}");
         return ExitCode::SUCCESS;
     }
-    let (Some(directory), Some(output)) = (directory, output) else {
+    let (Some(directory), Some(output)) = (list.clone().or(directory), output) else {
         if !quiet {
-            println!("Please give a directory and an output file (-o:<file>). See -h.");
+            println!("Please give a directory or a list and an output file (-o:<file>). See -h.");
         }
         return ExitCode::FAILURE;
     };
     let shown = |path: &str| absolute(path).map_or(path.into(), |path| path.display().to_string());
-    if !Path::new(&directory).is_dir() {
+    let input_exists = if list.is_some() {
+        Path::new(&directory).is_file()
+    } else {
+        Path::new(&directory).is_dir()
+    };
+    if !input_exists {
         if !quiet {
-            println!("{} is not a directory.", shown(&directory));
+            let kind = if list.is_some() {
+                "list file"
+            } else {
+                "directory"
+            };
+            println!("{} is not a {kind}.", shown(&directory));
         }
         return ExitCode::FAILURE;
     }
@@ -82,10 +97,16 @@ fn main() -> ExitCode {
     }
     if verbose && !quiet {
         println!("Archive: {}", shown(&output));
-        println!("Directory: {}", shown(&directory));
+        let kind = if list.is_some() { "List" } else { "Directory" };
+        println!("{kind}: {}", shown(&directory));
     }
     let exclude = exclude.iter().map(String::as_str).collect::<Vec<_>>();
-    match big::make_big(Path::new(&directory), Path::new(&output), &exclude) {
+    let packed = if list.is_some() {
+        big::make_big_from_list(Path::new(&directory), Path::new(&output), &exclude)
+    } else {
+        big::make_big(Path::new(&directory), Path::new(&output), &exclude)
+    };
+    match packed {
         Ok(files) => {
             if !quiet {
                 println!("{files} files added");

@@ -63,6 +63,35 @@ fn matches_ea_makebig_command_line_and_archives() {
     // MakeBig keeps an existing archive unless -f is given; -q answers no without asking.
     assert_eq!(make_big(&["-q", input, "-x:*.asset", &one_output]), 1);
 
+    // A list reproduces the same archive from the same files in the order it names.
+    let listed = [
+        "Abc/Sub/keep.asset.bak",
+        "Abc/Sub/Q1.xml",
+        "Abc/a.asset",
+        "Abc/C.BIN",
+        "def/a.bin",
+        "def/zero.dat",
+        "Zed/k.tmp",
+        "Zed/space name.dat",
+        "a.txt",
+        "B.txt",
+        "z.txt",
+        "_under.txt",
+    ];
+    let lines: String = listed
+        .iter()
+        .map(|name| format!("{name}\t{input}\\{}\n", name.replace('/', "\\")))
+        .collect();
+    let list = path("list.txt");
+    fs::write(&list, &lines).unwrap();
+    let from_list = path("from-list.big");
+    let list_arg = format!("-l:{list}");
+    let list_output = format!("-o:{from_list}");
+    assert_eq!(make_big(&["-f", &list_arg, "-x:*.asset", &list_output]), 0);
+    assert_eq!(fs::read(&from_list).unwrap(), fs::read(&one).unwrap());
+    fs::write(&list, format!("{lines}A.TXT\t{input}\\a.txt\n")).unwrap();
+    assert_eq!(make_big(&["-f", &list_arg, &list_output]), 1);
+
     let two = path("two.big");
     let trailing = format!("{input}\\");
     let two_output = format!("-o:{two}");

@@ -1,5 +1,6 @@
 //! Uncompressed BIG4 archives in the layout the Red Alert 3 SDK's MakeBig.exe writes.
 
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf, absolute};
@@ -34,6 +35,52 @@ pub fn make_big(input: &Path, output: &Path, exclude: &[&str]) -> io::Result<usi
     }
     let mut entries = Vec::new();
     collect(&input, &input, exclude, &mut entries)?;
+    publish(&entries, &output)?;
+    Ok(entries.len())
+}
+
+/// Packages the files a list names, in list order, and returns the number of files written.
+/// Each line is `<archive name>\t<file path>`; `exclude` applies to the lowercase file path.
+pub fn make_big_from_list(list: &Path, output: &Path, exclude: &[&str]) -> io::Result<usize> {
+    let output = absolute(output)?;
+    output
+        .file_name()
+        .ok_or_else(|| invalid("BIG output needs a file name"))?;
+    fs::create_dir_all(output.parent().unwrap())?;
+    let mut entries = Vec::new();
+    let mut names = HashSet::new();
+    for line in fs::read_to_string(list)?
+        .lines()
+        .filter(|line| !line.is_empty())
+    {
+        let (name, path) = line
+            .split_once('\t')
+            .ok_or_else(|| invalid(format!("list line needs <name>\\t<path>: {line}")))?;
+        let path = PathBuf::from(path);
+        let full = path.to_string_lossy().to_lowercase();
+        if exclude
+            .iter()
+            .any(|pattern| wildcard_matches(pattern, &full))
+        {
+            continue;
+        }
+        let name = archive_name(Path::new(name))?;
+        if !names.insert(name.to_ascii_uppercase()) {
+            return Err(invalid(format!("duplicate BIG name {name}")));
+        }
+        let metadata = fs::metadata(&path)?;
+        if !metadata.is_file() {
+            return Err(invalid(format!("not a file {}", path.display())));
+        }
+        let size = u32::try_from(metadata.len())
+            .map_err(|_| invalid(format!("BIG input exceeds 4 GiB {}", path.display())))?;
+        entries.push(Entry {
+            path,
+            name,
+            size,
+            modified: metadata.modified()?,
+        });
+    }
     publish(&entries, &output)?;
     Ok(entries.len())
 }
